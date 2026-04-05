@@ -1,5 +1,6 @@
 import base64
 from io import BytesIO
+import os
 from typing import Any
 
 from PIL import Image
@@ -66,9 +67,12 @@ Guidelines:
 - detected_location_clues: architecture, language, weather, terrain, and cultural hints.
 """.strip()
 
+    timeout_seconds = float(os.getenv("IMAGE_ANALYZER_TIMEOUT_SECONDS", "12") or 12)
+
     response = await generate_json(
         prompt=prompt,
         model="gemini-1.5-flash",
         inline_data={"mime_type": mime_type, "data": b64_data},
+        timeout_seconds=timeout_seconds,
     )
     return _normalize_response(response)

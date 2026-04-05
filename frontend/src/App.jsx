@@ -419,6 +419,8 @@ function App() {
       setContextError(error?.message || "Context analysis is currently unavailable.");
     } finally {
       setContextLoading(false);
+      setContextDate("");
+      setContextLocation("");
     }
   }
 

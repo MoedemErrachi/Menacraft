@@ -1,4 +1,5 @@
 import json
+import os
 from typing import Any
 
 from modules.gemini_client import generate_json
@@ -23,6 +24,10 @@ def _fallback_explanation(analysis: dict[str, Any]) -> str:
     )
 
 
+def generate_explanation_fast(analysis: dict[str, Any]) -> str:
+    return _fallback_explanation(analysis)
+
+
 async def generate_explanation(analysis: dict[str, Any]) -> str:
     prompt = f"""
 You are writing user-facing verification summaries.
@@ -45,7 +50,12 @@ Analysis payload:
 """.strip()
 
     try:
-        response = await generate_json(prompt=prompt, model="gemini-1.5-flash")
+        timeout_seconds = float(os.getenv("EXPLAINER_TIMEOUT_SECONDS", "8") or 8)
+        response = await generate_json(
+            prompt=prompt,
+            model="gemini-1.5-flash",
+            timeout_seconds=timeout_seconds,
+        )
         explanation = str(response.get("explanation", "")).strip()
         if explanation:
             return explanation

@@ -1,4 +1,5 @@
 import json
+import os
 from typing import Any
 
 from modules.gemini_client import generate_json
@@ -130,7 +131,12 @@ Optional user-provided context:
 }}
 """.strip()
 
-    response = await generate_json(prompt=prompt, model="gemini-1.5-flash")
+    timeout_seconds = float(os.getenv("COMPARATOR_TIMEOUT_SECONDS", "10") or 10)
+    response = await generate_json(
+        prompt=prompt,
+        model="gemini-1.5-flash",
+        timeout_seconds=timeout_seconds,
+    )
     normalized = _normalize_response(response)
 
     if not evaluate_location:

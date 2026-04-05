@@ -1,17 +1,126 @@
 import asyncio
+import copy
+import hashlib
 import logging
+import os
+import threading
 import time
 from typing import Any
 
 from modules.clip_similarity import compute_clip_similarity
 from modules.comparator import DEFAULT_COMPARISON, compare_context
-from modules.explainer import generate_explanation
+from modules.explainer import generate_explanation, generate_explanation_fast
 from modules.image_analyzer import DEFAULT_IMAGE_ANALYSIS, analyze_image_with_gemini
 from modules.reference_dataset import DEFAULT_REFERENCE_COMPARISON, compare_against_reference_dataset
 from modules.reverse_search import DEFAULT_REVERSE_SEARCH, reverse_search_origin
 from modules.text_analyzer import DEFAULT_TEXT_ANALYSIS, extract_caption_claims
 
 logger = logging.getLogger("context-verifier.pipeline")
+
+_cache_lock = threading.Lock()
+_pipeline_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name, "").strip().lower()
+    if not raw:
+        return default
+    return raw in {"1", "true", "yes", "on"}
+
+
+def _env_float(name: str, default: float, minimum: float = 0.0) -> float:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+
+    try:
+        value = float(raw)
+    except ValueError:
+        return default
+
+    return max(minimum, value)
+
+
+def _cache_ttl_seconds() -> float:
+    return _env_float("CONTEXT_PIPELINE_CACHE_TTL_SECONDS", 120.0, minimum=0.0)
+
+
+def _build_cache_key(
+    image_bytes: bytes,
+    caption: str,
+    claimed_date: str | None,
+    claimed_location: str | None,
+    mode_signature: str,
+) -> str:
+    digest = hashlib.sha256()
+    digest.update(image_bytes)
+    digest.update(b"\x1f")
+    digest.update(caption.encode("utf-8", errors="ignore"))
+    digest.update(b"\x1f")
+    digest.update((claimed_date or "").encode("utf-8", errors="ignore"))
+    digest.update(b"\x1f")
+    digest.update((claimed_location or "").encode("utf-8", errors="ignore"))
+    digest.update(b"\x1f")
+    digest.update(mode_signature.encode("utf-8", errors="ignore"))
+    return digest.hexdigest()
+
+
+def _get_cached_response(cache_key: str) -> dict[str, Any] | None:
+    ttl = _cache_ttl_seconds()
+    if ttl <= 0:
+        return None
+
+    now = time.time()
+    with _cache_lock:
+        entry = _pipeline_cache.get(cache_key)
+        if not entry:
+            return None
+
+        expires_at, payload = entry
+        if expires_at < now:
+            _pipeline_cache.pop(cache_key, None)
+            return None
+
+        return copy.deepcopy(payload)
+
+
+def _set_cached_response(cache_key: str, payload: dict[str, Any]) -> None:
+    ttl = _cache_ttl_seconds()
+    if ttl <= 0:
+        return
+
+    with _cache_lock:
+        _pipeline_cache[cache_key] = (time.time() + ttl, copy.deepcopy(payload))
+
+
+async def _run_stage(
+    name: str,
+    operation,
+    timeout_seconds: float,
+) -> tuple[str, Any | None, Exception | None, float]:
+    started_at = time.perf_counter()
+    try:
+        if timeout_seconds > 0:
+            result = await asyncio.wait_for(operation, timeout=timeout_seconds)
+        else:
+            result = await operation
+        return name, result, None, time.perf_counter() - started_at
+    except Exception as exc:
+        return name, None, exc, time.perf_counter() - started_at
+
+
+def _log_stage_error(stage_name: str, stage_error: Exception | None, timeout_seconds: float) -> None:
+    if stage_error is None:
+        return
+
+    if isinstance(stage_error, asyncio.TimeoutError):
+        if timeout_seconds > 0:
+            logger.warning("%s timed out after %.2fs", stage_name, timeout_seconds)
+        else:
+            logger.warning("%s timed out.", stage_name)
+        return
+
+    logger.exception("%s failed", stage_name, exc_info=stage_error)
 
 
 def _clamp(value: float, minimum: float = 0.0, maximum: float = 100.0) -> float:
@@ -133,83 +242,158 @@ async def run_pipeline(
     claimed_location: str | None = None,
 ) -> dict[str, Any]:
     started_at = time.perf_counter()
+
+    fast_mode = _env_bool("CONTEXT_FAST_MODE", default=True)
+    disable_reverse_search = _env_bool("CONTEXT_DISABLE_REVERSE_SEARCH", default=fast_mode)
+    disable_reference_dataset = _env_bool("CONTEXT_DISABLE_REFERENCE_DATASET", default=fast_mode)
+    use_llm_explanation = _env_bool("CONTEXT_USE_LLM_EXPLANATION", default=not fast_mode)
+
+    image_timeout = _env_float("CONTEXT_TIMEOUT_IMAGE_SECONDS", 14.0 if fast_mode else 20.0)
+    text_timeout = _env_float("CONTEXT_TIMEOUT_TEXT_SECONDS", 6.0 if fast_mode else 12.0)
+    comparator_timeout = _env_float("CONTEXT_TIMEOUT_COMPARATOR_SECONDS", 10.0 if fast_mode else 16.0)
+    clip_timeout = _env_float("CONTEXT_TIMEOUT_CLIP_SECONDS", 6.0 if fast_mode else 10.0)
+    reverse_timeout = _env_float("CONTEXT_TIMEOUT_REVERSE_SECONDS", 5.0 if fast_mode else 12.0)
+    reference_timeout = _env_float("CONTEXT_TIMEOUT_REFERENCE_SECONDS", 5.0 if fast_mode else 12.0)
+    explanation_timeout = _env_float("CONTEXT_TIMEOUT_EXPLANATION_SECONDS", 6.0)
+
+    mode_signature = "|".join(
+        [
+            f"fast={int(fast_mode)}",
+            f"disable_reverse={int(disable_reverse_search)}",
+            f"disable_reference={int(disable_reference_dataset)}",
+            f"llm_explanation={int(use_llm_explanation)}",
+            f"text_mode={(os.getenv('TEXT_ANALYZER_MODE', 'fast') or 'fast').strip().lower()}",
+        ]
+    )
+
+    cache_key = _build_cache_key(
+        image_bytes=image_bytes,
+        caption=caption,
+        claimed_date=claimed_date,
+        claimed_location=claimed_location,
+        mode_signature=mode_signature,
+    )
+    cached = _get_cached_response(cache_key)
+    if cached is not None:
+        performance = cached.get("performance")
+        if not isinstance(performance, dict):
+            performance = {}
+            cached["performance"] = performance
+        performance["cache_hit"] = True
+        performance["fast_mode"] = fast_mode
+        cached["processing_time_seconds"] = round(time.perf_counter() - started_at, 2)
+        return cached
+
     failed_modules: list[str] = []
+    disabled_modules: list[str] = []
+    stage_timings_ms: dict[str, float] = {}
 
     image_analysis: dict[str, Any] = dict(DEFAULT_IMAGE_ANALYSIS)
     caption_analysis: dict[str, Any] = dict(DEFAULT_TEXT_ANALYSIS)
 
-    initial_results = await asyncio.gather(
-        analyze_image_with_gemini(image_bytes),
-        extract_caption_claims(caption),
-        return_exceptions=True,
+    initial_stage_results = await asyncio.gather(
+        _run_stage("image_analyzer", analyze_image_with_gemini(image_bytes), image_timeout),
+        _run_stage("text_analyzer", extract_caption_claims(caption), text_timeout),
     )
 
-    if isinstance(initial_results[0], Exception):
-        failed_modules.append("image_analyzer")
-        logger.exception("image_analyzer failed", exc_info=initial_results[0])
-    else:
-        image_analysis = initial_results[0]
+    for stage_name, stage_result, stage_error, stage_elapsed in initial_stage_results:
+        stage_timings_ms[stage_name] = round(stage_elapsed * 1000, 1)
+        if stage_error is not None:
+            failed_modules.append(stage_name)
+            _log_stage_error(stage_name, stage_error, image_timeout if stage_name == "image_analyzer" else text_timeout)
+            continue
 
-    if isinstance(initial_results[1], Exception):
-        failed_modules.append("text_analyzer")
-        logger.exception("text_analyzer failed", exc_info=initial_results[1])
-    else:
-        caption_analysis = initial_results[1]
-
-    parallel_results = await asyncio.gather(
-        compare_context(
-            image_analysis=image_analysis,
-            caption_analysis=caption_analysis,
-            claimed_date=claimed_date,
-            claimed_location=claimed_location,
-        ),
-        compute_clip_similarity(image=image, caption=caption),
-        reverse_search_origin(
-            image_bytes=image_bytes,
-            caption=caption,
-            claimed_date=claimed_date,
-            claimed_location=claimed_location,
-            image_analysis=image_analysis,
-        ),
-        asyncio.to_thread(
-            compare_against_reference_dataset,
-            image,
-            caption_analysis,
-            claimed_date,
-            claimed_location,
-            image_analysis,
-        ),
-        return_exceptions=True,
-    )
+        if stage_name == "image_analyzer":
+            image_analysis = stage_result
+        elif stage_name == "text_analyzer":
+            caption_analysis = stage_result
 
     comparison: dict[str, Any] = dict(DEFAULT_COMPARISON)
     clip_data: dict[str, Any] = {"raw_similarity": 0.5, "normalized_score": 50.0, "model": "unavailable"}
     reverse_data: dict[str, Any] = dict(DEFAULT_REVERSE_SEARCH)
     reference_data: dict[str, Any] = dict(DEFAULT_REFERENCE_COMPARISON)
 
-    if isinstance(parallel_results[0], Exception):
-        failed_modules.append("comparator")
-        logger.exception("comparator failed", exc_info=parallel_results[0])
-    else:
-        comparison = parallel_results[0]
+    parallel_stage_specs: list[tuple[str, Any, float]] = [
+        (
+            "comparator",
+            compare_context(
+                image_analysis=image_analysis,
+                caption_analysis=caption_analysis,
+                claimed_date=claimed_date,
+                claimed_location=claimed_location,
+            ),
+            comparator_timeout,
+        ),
+        ("clip_similarity", compute_clip_similarity(image=image, caption=caption), clip_timeout),
+    ]
 
-    if isinstance(parallel_results[1], Exception):
-        failed_modules.append("clip_similarity")
-        logger.exception("clip_similarity failed", exc_info=parallel_results[1])
+    if disable_reverse_search:
+        disabled_modules.append("reverse_search")
+        reverse_data["note"] = "Reverse search skipped to reduce latency."
     else:
-        clip_data = parallel_results[1]
+        parallel_stage_specs.append(
+            (
+                "reverse_search",
+                reverse_search_origin(
+                    image_bytes=image_bytes,
+                    caption=caption,
+                    claimed_date=claimed_date,
+                    claimed_location=claimed_location,
+                    image_analysis=image_analysis,
+                ),
+                reverse_timeout,
+            )
+        )
 
-    if isinstance(parallel_results[2], Exception):
-        failed_modules.append("reverse_search")
-        logger.exception("reverse_search failed", exc_info=parallel_results[2])
+    if disable_reference_dataset:
+        disabled_modules.append("reference_dataset")
+        reference_data["enabled"] = False
+        reference_data["note"] = "Reference comparison skipped to reduce latency."
     else:
-        reverse_data = parallel_results[2]
+        parallel_stage_specs.append(
+            (
+                "reference_dataset",
+                asyncio.to_thread(
+                    compare_against_reference_dataset,
+                    image,
+                    caption_analysis,
+                    claimed_date,
+                    claimed_location,
+                    image_analysis,
+                ),
+                reference_timeout,
+            )
+        )
 
-    if isinstance(parallel_results[3], Exception):
-        failed_modules.append("reference_dataset")
-        logger.exception("reference_dataset failed", exc_info=parallel_results[3])
-    else:
-        reference_data = parallel_results[3]
+    parallel_stage_results = await asyncio.gather(
+        *[
+            _run_stage(name=stage_name, operation=operation, timeout_seconds=timeout_seconds)
+            for stage_name, operation, timeout_seconds in parallel_stage_specs
+        ]
+    )
+
+    for stage_name, stage_result, stage_error, stage_elapsed in parallel_stage_results:
+        stage_timings_ms[stage_name] = round(stage_elapsed * 1000, 1)
+        timeout_map = {
+            "comparator": comparator_timeout,
+            "clip_similarity": clip_timeout,
+            "reverse_search": reverse_timeout,
+            "reference_dataset": reference_timeout,
+        }
+
+        if stage_error is not None:
+            failed_modules.append(stage_name)
+            _log_stage_error(stage_name, stage_error, timeout_map.get(stage_name, 0.0))
+            continue
+
+        if stage_name == "comparator":
+            comparison = stage_result
+        elif stage_name == "clip_similarity":
+            clip_data = stage_result
+        elif stage_name == "reverse_search":
+            reverse_data = stage_result
+        elif stage_name == "reference_dataset":
+            reference_data = stage_result
 
     llm_score = int(comparison.get("llm_consistency_score", 50))
     clip_score_normalized = float(clip_data.get("normalized_score", 50.0))
@@ -235,22 +419,25 @@ async def run_pipeline(
         reference_signal_score = 50.0
 
     failed_set = set(failed_modules)
+    disabled_set = set(disabled_modules)
+    inactive_modules = failed_set.union(disabled_set)
     score_components: list[tuple[float, float]] = []
 
-    if "comparator" not in failed_set:
+    if "comparator" not in inactive_modules:
         score_components.append((llm_score, 0.5))
     else:
-        if "clip_similarity" not in failed_set:
-            proxy_llm = _clamp((clip_score_normalized * 0.7) + (reverse_signal_score * 0.3), 0.0, 100.0)
+        if "clip_similarity" not in inactive_modules:
+            proxy_reverse_score = reverse_signal_score if "reverse_search" not in inactive_modules else 50.0
+            proxy_llm = _clamp((clip_score_normalized * 0.7) + (proxy_reverse_score * 0.3), 0.0, 100.0)
             score_components.append((proxy_llm, 0.5))
 
-    if "clip_similarity" not in failed_set:
+    if "clip_similarity" not in inactive_modules:
         score_components.append((clip_score_normalized, 0.3))
 
-    if "reverse_search" not in failed_set:
+    if "reverse_search" not in inactive_modules:
         score_components.append((reverse_signal_score, 0.2))
 
-    if "reference_dataset" not in failed_set and reference_data.get("enabled", False):
+    if "reference_dataset" not in inactive_modules and reference_data.get("enabled", False):
         score_components.append((reference_signal_score, 0.15))
 
     if not score_components:
@@ -264,7 +451,7 @@ async def run_pipeline(
     )
 
     reference_penalty = 0.0
-    if "reference_dataset" not in failed_set and reference_data.get("matched", False):
+    if "reference_dataset" not in inactive_modules and reference_data.get("matched", False):
         reference_penalty = min(18.0, reference_penalty_total * 0.5)
         if str(reference_data.get("reuse_risk", "")).lower() == "high":
             reference_penalty += 4.0
@@ -318,8 +505,42 @@ async def run_pipeline(
         },
         "explanation": "",
         "processing_time_seconds": round(time.perf_counter() - started_at, 2),
+        "performance": {
+            "cache_hit": False,
+            "fast_mode": fast_mode,
+            "disabled_modules": [],
+            "failed_modules": [],
+            "stage_timings_ms": {},
+        },
     }
 
-    response_payload["explanation"] = await generate_explanation(response_payload)
+    if use_llm_explanation:
+        stage_name, stage_result, stage_error, stage_elapsed = await _run_stage(
+            name="explainer",
+            operation=generate_explanation(response_payload),
+            timeout_seconds=explanation_timeout,
+        )
+        stage_timings_ms[stage_name] = round(stage_elapsed * 1000, 1)
+        if stage_error is None and isinstance(stage_result, str) and stage_result.strip():
+            response_payload["explanation"] = stage_result.strip()
+        else:
+            _log_stage_error(stage_name, stage_error, explanation_timeout)
+            response_payload["explanation"] = generate_explanation_fast(response_payload)
+    else:
+        disabled_modules.append("explainer")
+        explain_started = time.perf_counter()
+        response_payload["explanation"] = generate_explanation_fast(response_payload)
+        stage_timings_ms["explainer"] = round((time.perf_counter() - explain_started) * 1000, 1)
+
+    response_payload["performance"] = {
+        "cache_hit": False,
+        "fast_mode": fast_mode,
+        "disabled_modules": sorted(set(disabled_modules)),
+        "failed_modules": sorted(set(failed_modules)),
+        "stage_timings_ms": stage_timings_ms,
+    }
+    response_payload["processing_time_seconds"] = round(time.perf_counter() - started_at, 2)
+
+    _set_cached_response(cache_key, response_payload)
 
     return response_payload
