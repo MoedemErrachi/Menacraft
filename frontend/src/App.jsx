@@ -1,4 +1,7 @@
 import { useEffect, useState } from "react";
+import { ContextResultCard, MediaResultCard, ResultCard } from "./components/AnalysisCards";
+import { ProcessToast } from "./components/AsyncIndicators";
+import AppTopBar from "./components/AppTopBar";
 import "./App.css";
 
 const DEFAULT_ENDPOINTS = {
@@ -58,7 +61,7 @@ const LANDING_FEATURES = [
 const PRICING_MODELS = [
   {
     name: "Free",
-    price: "$0",
+    price: "DT 0",
     cadence: "forever",
     badge: "Freemium",
     cta: "Start Free",
@@ -73,7 +76,7 @@ const PRICING_MODELS = [
   },
   {
     name: "Pro",
-    price: "$19",
+    price: "DT 19",
     cadence: "per month",
     badge: "Most Popular",
     cta: "Upgrade to Pro",
@@ -89,7 +92,7 @@ const PRICING_MODELS = [
   },
   {
     name: "Ultimate",
-    price: "$49",
+    price: "DT 39",
     cadence: "per month",
     badge: "Advanced",
     cta: "Go Ultimate",
@@ -118,13 +121,6 @@ function toPercent(value) {
   if (num > 1 && num <= 100) return Math.round(num);
   if (num >= 0 && num <= 1) return Math.round(num * 100);
   return null;
-}
-
-function scoreClass(score) {
-  if (!Number.isFinite(score)) return "score-neutral";
-  if (score >= 70) return "score-verified";
-  if (score >= 50) return "score-watch";
-  return "score-risk";
 }
 
 function apiErrorMessage(error, fallback) {
@@ -213,6 +209,7 @@ function App() {
   const [contextLoading, setContextLoading] = useState(false);
   const [contextError, setContextError] = useState("");
   const [contextPreviewUrl, setContextPreviewUrl] = useState("");
+  const [contextAdvancedOpen, setContextAdvancedOpen] = useState(false);
 
   const [articleOne, setArticleOne] = useState("");
   const [articleTwo, setArticleTwo] = useState("");
@@ -462,34 +459,8 @@ function App() {
 
   return (
     <div className="page-shell">
-      <header className="top-bar panel">
-        <div className="brand-wrap">
-          <h1>عينك ميزانك</h1>
-          <p>Authenticity intelligence workspace</p>
-        </div>
-
-        <nav className="tab-row" aria-label="Application tabs">
-          {APP_TABS.map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              className={`tab-btn ${activeTab === tab.id ? "active" : ""}`}
-              onClick={() => openTab(tab.id)}
-              aria-current={activeTab === tab.id ? "page" : undefined}
-            >
-              <span className="tab-label">{tab.label}</span>
-              <span className="tab-hint">{tab.hint}</span>
-            </button>
-          ))}
-        </nav>
-      </header>
-
-      {isProcessing ? (
-        <div className="process-toast" role="status" aria-live="polite">
-          <div className="process-spinner" aria-hidden="true" />
-          <span>{activeProcessLabel}</span>
-        </div>
-      ) : null}
+      <AppTopBar tabs={APP_TABS} activeTab={activeTab} onOpenTab={openTab} />
+      <ProcessToast message={isProcessing ? activeProcessLabel : ""} />
 
       {activeTab === "home" ? (
         <>
@@ -664,8 +635,6 @@ function App() {
               </div>
             </form>
 
-            {quickLoading ? <InlineLoader message="Analyzing text authenticity..." /> : null}
-
             {quickError ? <p className="inline-error">{quickError}</p> : null}
 
             {quickResult ? (
@@ -767,8 +736,6 @@ function App() {
             {mediaLoading ? "Analyzing file..." : "Run Qartaj Scan"}
           </button>
 
-          {mediaLoading ? <InlineLoader message="Running Qartaj Lens file scan..." /> : null}
-
           {mediaError ? <p className="inline-error">{mediaError}</p> : null}
 
           {mediaResult ? (
@@ -833,27 +800,54 @@ function App() {
             placeholder="Caption or claim associated with this image"
           />
 
-          <div className="two-col">
-            <label>
-              Claimed date
-              <input type="date" value={contextDate} onChange={(event) => setContextDate(event.target.value)} />
-            </label>
-            <label>
-              Claimed location
-              <input
-                type="text"
-                value={contextLocation}
-                onChange={(event) => setContextLocation(event.target.value)}
-                placeholder="Tunis, Gaza, Cairo..."
-              />
-            </label>
+          <div className="advanced-toggle-row">
+            <button
+              type="button"
+              className={`advanced-arrow-toggle ${contextAdvancedOpen ? "open" : ""}`}
+              onClick={() => setContextAdvancedOpen((prev) => !prev)}
+              aria-expanded={contextAdvancedOpen}
+              aria-controls="medina-advanced-options"
+              aria-label={contextAdvancedOpen ? "Hide advanced options" : "Show advanced options"}
+              title="Advanced options"
+            >
+              <span className="advanced-arrow-glyph" aria-hidden="true">
+                &gt;
+              </span>
+            </button>
+            <button
+              type="button"
+              className="advanced-toggle-note advanced-toggle-label"
+              onClick={() => setContextAdvancedOpen((prev) => !prev)}
+              aria-expanded={contextAdvancedOpen}
+              aria-controls="medina-advanced-options"
+            >
+              Advanced options
+            </button>
           </div>
+
+          {contextAdvancedOpen ? (
+            <div id="medina-advanced-options" className="advanced-options-panel">
+              <div className="two-col">
+                <label>
+                  Claimed date
+                  <input type="date" value={contextDate} onChange={(event) => setContextDate(event.target.value)} />
+                </label>
+                <label>
+                  Claimed location
+                  <input
+                    type="text"
+                    value={contextLocation}
+                    onChange={(event) => setContextLocation(event.target.value)}
+                    placeholder="Tunis, Gaza, Cairo..."
+                  />
+                </label>
+              </div>
+            </div>
+          ) : null}
 
           <button className="primary-btn" type="button" onClick={analyzeContext} disabled={contextLoading}>
             {contextLoading ? "Checking context..." : "Run Medina Check"}
           </button>
-
-          {contextLoading ? <InlineLoader message="Running Medina Pulse context checks..." /> : null}
 
           {contextError ? <p className="inline-error">{contextError}</p> : null}
 
@@ -890,8 +884,6 @@ function App() {
           <button className="primary-btn" type="button" onClick={analyzeSource} disabled={sourceLoading}>
             {sourceLoading ? "Evaluating..." : "Run Zitouna Comparison"}
           </button>
-
-          {sourceLoading ? <InlineLoader message="Running Zitouna Script comparison..." /> : null}
 
           {sourceError ? <p className="inline-error">{sourceError}</p> : null}
 
@@ -992,137 +984,6 @@ function App() {
           content.
         </p>
       </footer>
-    </div>
-  );
-}
-
-function InlineLoader({ message }) {
-  return (
-    <div className="inline-loader" role="status" aria-live="polite">
-      <span className="inline-loader-spinner" aria-hidden="true" />
-      <span>{message}</span>
-    </div>
-  );
-}
-
-function ResultCard({ title, confidence, explanation, details }) {
-  return (
-    <div className="result-card">
-      <div className="result-head">
-        <p className="result-title">{title}</p>
-        <p className={`calligraphy-score ${scoreClass(confidence)}`}>
-          {Number.isFinite(confidence) ? `${confidence}%` : "--"}
-        </p>
-      </div>
-      <p className="result-explanation">{explanation || "No explanation returned by the backend."}</p>
-      <p className="result-details">{details}</p>
-    </div>
-  );
-}
-
-function MediaResultCard({ result, confidence, file }) {
-  const meterWidth = Number.isFinite(confidence) ? `${confidence}%` : "16%";
-  const verdict = String(result?.status || "Inconnu").replaceAll("_", " ").toUpperCase();
-
-  return (
-    <div className="media-result-card">
-      <div className="media-result-head">
-        <div>
-          <p className="media-result-overline">Qartaj Lens Verdict</p>
-          <p className="media-result-title">{verdict}</p>
-        </div>
-        <p className={`media-confidence-value ${scoreClass(confidence)}`}>
-          {Number.isFinite(confidence) ? `${confidence}%` : "--"}
-        </p>
-      </div>
-
-      <div className="media-confidence-track" aria-hidden="true">
-        <span style={{ width: meterWidth }} />
-      </div>
-
-      <div className="media-result-metrics">
-        <span>{`File: ${file?.name || "--"}`}</span>
-        <span>{`Detected type: ${result?.content_type || file?.type || "--"}`}</span>
-        <span>{`Processing: ${result?.processing_ms || "--"} ms`}</span>
-      </div>
-
-      <p className="media-result-explanation">
-        {result?.explanation || "No explanation returned by the backend."}
-      </p>
-    </div>
-  );
-}
-
-function ContextResultCard({ result }) {
-  const confidence = toPercent(result?.consistency_score);
-  const verdict = String(result?.verdict || "Indefini").replaceAll("_", " ").toUpperCase();
-  const clipPercent = toPercent(result?.clip_similarity_score);
-
-  const checks = [
-    { id: "event", label: "Event", block: result?.comparison?.event_match },
-    { id: "location", label: "Location", block: result?.comparison?.location_match },
-    { id: "time", label: "Time", block: result?.comparison?.time_match },
-  ];
-
-  const contradictions = Array.isArray(result?.comparison?.contradictions)
-    ? result.comparison.contradictions
-        .map((item) => String(item || "").trim())
-        .filter(Boolean)
-    : [];
-
-  return (
-    <div className="context-result-card">
-      <div className="context-result-head">
-        <div>
-          <p className="context-result-overline">Medina Pulse Verdict</p>
-          <p className="context-result-title">{verdict}</p>
-        </div>
-        <p className={`calligraphy-score ${scoreClass(confidence)}`}>
-          {Number.isFinite(confidence) ? `${confidence}%` : "--"}
-        </p>
-      </div>
-
-      <div className="context-result-metrics">
-        <span>{`Confidence level: ${result?.confidence_level || "--"}`}</span>
-        <span>{`CLIP similarity: ${Number.isFinite(clipPercent) ? `${clipPercent}%` : "--"}`}</span>
-        <span>{`Processing: ${result?.processing_time_seconds ?? "--"} s`}</span>
-      </div>
-
-      <p className="context-main-explanation">
-        {result?.explanation || "No summary explanation returned by the backend."}
-      </p>
-
-      <div className="context-check-grid">
-        {checks.map((check) => {
-          const isMatch = check.block?.match;
-          const state = isMatch === true ? "aligned" : isMatch === false ? "mismatch" : "unknown";
-          const stateLabel =
-            isMatch === true ? "Aligned" : isMatch === false ? "Potential mismatch" : "Not evaluated";
-
-          return (
-            <article key={check.id} className="context-check-card">
-              <div className="context-check-top">
-                <p className="context-check-title">{check.label} check</p>
-                <span className={`context-check-state ${state}`}>{stateLabel}</span>
-              </div>
-              <p className="context-check-explanation">
-                {check.block?.explanation || "No detailed explanation provided for this check."}
-              </p>
-            </article>
-          );
-        })}
-      </div>
-
-      {contradictions.length ? (
-        <div className="context-contradictions">
-          <p>Key contradictions</p>
-          <ul>
-            {contradictions.map((item, index) => (
-              <li key={`${item}-${index}`}>{item}</li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
     </div>
   );
 }

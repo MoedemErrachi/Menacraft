@@ -1,5 +1,6 @@
 // ── State ─────────────────────────────────────────────────────────────────────
 let panel = null;
+let backdrop = null;
 const WEBSITE_PERMISSION_TIMEOUT_MS = 15000;
 
 // ── Message listener from background ─────────────────────────────────────────
@@ -42,15 +43,34 @@ function getOrCreatePanel() {
   document.body.appendChild(panel);
 
   document.getElementById("detectify-close").addEventListener("click", () => {
+    setLoadingPopupMode(false);
     panel.classList.remove("visible");
   });
 
   return panel;
 }
 
+function getOrCreateBackdrop() {
+  if (backdrop && document.body.contains(backdrop)) return backdrop;
+
+  backdrop = document.createElement("div");
+  backdrop.id = "detectify-backdrop";
+  document.body.appendChild(backdrop);
+  return backdrop;
+}
+
+function setLoadingPopupMode(enabled) {
+  const el = getOrCreatePanel();
+  const overlay = getOrCreateBackdrop();
+
+  el.classList.toggle("loading-popup", Boolean(enabled));
+  overlay.classList.toggle("visible", Boolean(enabled));
+}
+
 // ── Show states ───────────────────────────────────────────────────────────────
 function showLoading() {
   const el = getOrCreatePanel();
+  setLoadingPopupMode(true);
   el.querySelector("#detectify-body").innerHTML = `
     <div class="detectify-loading">
       <div class="detectify-spinner"></div>
@@ -62,6 +82,7 @@ function showLoading() {
 
 function showResult(result) {
   const el = getOrCreatePanel();
+  setLoadingPopupMode(false);
   const body = el.querySelector("#detectify-body");
 
   const verdict = getVerdict(result);
@@ -111,6 +132,7 @@ function showResult(result) {
 
 function showError(error) {
   const el = getOrCreatePanel();
+  setLoadingPopupMode(false);
   el.querySelector("#detectify-body").innerHTML = `
     <div class="detectify-error">
       <span>⚠️</span>
@@ -167,6 +189,7 @@ function normalizeWebsiteOutputs(result) {
 
 function askWebsiteAnalysisPermission(url) {
   const el = getOrCreatePanel();
+  setLoadingPopupMode(false);
   const body = el.querySelector("#detectify-body");
 
   body.innerHTML = `
@@ -208,6 +231,7 @@ function askWebsiteAnalysisPermission(url) {
 
 function showWebsiteLoading(url) {
   const el = getOrCreatePanel();
+  setLoadingPopupMode(true);
   el.querySelector("#detectify-body").innerHTML = `
     <div class="detectify-loading">
       <div class="detectify-spinner"></div>
@@ -220,6 +244,7 @@ function showWebsiteLoading(url) {
 
 function showWebsiteResult(result, url) {
   const el = getOrCreatePanel();
+  setLoadingPopupMode(false);
   const outputs = normalizeWebsiteOutputs(result);
 
   const firstOutput = outputs.length ? outputs[0] : null;
@@ -241,6 +266,7 @@ function showWebsiteResult(result, url) {
 
 function showWebsiteError(error) {
   const el = getOrCreatePanel();
+  setLoadingPopupMode(false);
   el.querySelector("#detectify-body").innerHTML = `
     <div class="detectify-error">
       <span>⚠️</span>
