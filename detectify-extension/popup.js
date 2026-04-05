@@ -13,9 +13,11 @@ function setConnectionBadge(kind, text) {
   badge.textContent = text;
 }
 
-function flashStatus(text, timeoutMs = 2200) {
+function flashStatus(text, kind = "ok", timeoutMs = 2200) {
   const status = document.getElementById("status");
   status.textContent = text;
+  status.classList.remove("ok", "err");
+  if (kind) status.classList.add(kind);
   status.classList.remove("hidden");
   setTimeout(() => status.classList.add("hidden"), timeoutMs);
 }
@@ -27,6 +29,10 @@ chrome.storage.sync.get(DEFAULTS, (stored) => {
 
 // ── Save ──────────────────────────────────────────────────────────────────────
 document.getElementById("saveBtn").addEventListener("click", () => {
+  const saveBtn = document.getElementById("saveBtn");
+  saveBtn.disabled = true;
+  saveBtn.classList.add("loading");
+
   const backendUrl = normalizeBackendUrl(document.getElementById("backendUrl").value) || DEFAULTS.backendUrl;
 
   const settings = {
@@ -35,7 +41,9 @@ document.getElementById("saveBtn").addEventListener("click", () => {
 
   chrome.storage.sync.set(settings, () => {
     chrome.runtime.sendMessage({ type: "UPDATE_BACKEND_URL", url: settings.backendUrl });
-    flashStatus("Saved");
+    flashStatus("Saved", "ok");
+    saveBtn.disabled = false;
+    saveBtn.classList.remove("loading");
   });
 });
 
@@ -46,6 +54,7 @@ document.getElementById("testBtn").addEventListener("click", async () => {
 
   btn.textContent = "Testing";
   btn.disabled = true;
+  btn.classList.add("loading");
   setConnectionBadge("idle", "Checking");
 
   try {
@@ -53,14 +62,15 @@ document.getElementById("testBtn").addEventListener("click", async () => {
     if (!res.ok) throw new Error(`Server error ${res.status}`);
 
     setConnectionBadge("ok", "Connected");
-    flashStatus("Backend reachable");
+    flashStatus("Backend reachable", "ok");
   } catch {
     setConnectionBadge("err", "Offline");
-    flashStatus("Could not reach backend", 2600);
+    flashStatus("Could not reach backend", "err", 2600);
   }
 
   setTimeout(() => {
     btn.textContent = "Test";
     btn.disabled = false;
+    btn.classList.remove("loading");
   }, 1200);
 });

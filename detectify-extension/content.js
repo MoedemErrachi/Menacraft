@@ -31,7 +31,10 @@ function getOrCreatePanel() {
   panel.id = "detectify-panel";
   panel.innerHTML = `
     <div id="detectify-header">
-      <span id="detectify-title">🔍 Detectify</span>
+      <div class="detectify-brand">
+        <span id="detectify-title">عينك ميزانك</span>
+        <span class="detectify-subtitle">Qartaj Extension</span>
+      </div>
       <button id="detectify-close">✕</button>
     </div>
     <div id="detectify-body"></div>
@@ -51,7 +54,7 @@ function showLoading() {
   el.querySelector("#detectify-body").innerHTML = `
     <div class="detectify-loading">
       <div class="detectify-spinner"></div>
-      <span>Analyzing…</span>
+      <span>Running Qartaj analysis...</span>
     </div>
   `;
   el.classList.add("visible");
@@ -65,11 +68,16 @@ function showResult(result) {
   const aiProb = getAiProbability(result);
 
   const verdictHTML = verdict === "ai"
-    ? `<div class="detectify-verdict ai">🤖 AI Generated</div>`
+    ? `<div class="detectify-verdict ai">AI Generated</div>`
     : verdict === "real"
-    ? `<div class="detectify-verdict human">✅ Real / Human</div>`
+    ? `<div class="detectify-verdict human">Human Written</div>`
     : verdict === "suspicious"
-    ? `<div class="detectify-verdict suspicious">⚠️ Suspicious</div>`
+    ? `<div class="detectify-verdict suspicious">Review Required</div>`
+    : "";
+
+  const summary = typeof result?.explanation === "string" ? result.explanation.trim() : "";
+  const summaryHTML = summary
+    ? `<div class="detectify-summary">${escapeHtml(summary)}</div>`
     : "";
 
   const scoreHTML = aiProb !== null ? (() => {
@@ -95,6 +103,7 @@ function showResult(result) {
   body.innerHTML = `
     ${verdictHTML}
     ${scoreHTML}
+    ${summaryHTML}
   `;
 
   el.classList.add("visible");
@@ -164,7 +173,7 @@ function askWebsiteAnalysisPermission(url) {
     <div class="detectify-consent-title">Analyze This Website?</div>
     <div class="detectify-consent-url">${escapeHtml(shortUrl(url || window.location.href))}</div>
     <div class="detectify-consent-text">
-      Detectify will send this page URL to your webhook for source analysis.
+      عينك ميزانك will send this page URL to your webhook for source analysis.
     </div>
     <div class="detectify-consent-actions">
       <button id="detectify-consent-allow" class="detectify-consent-btn allow">Allow</button>
@@ -202,7 +211,7 @@ function showWebsiteLoading(url) {
   el.querySelector("#detectify-body").innerHTML = `
     <div class="detectify-loading">
       <div class="detectify-spinner"></div>
-      <span>Analyzing website source…</span>
+      <span>Running source analysis...</span>
     </div>
     <div class="detectify-site-url">${escapeHtml(shortUrl(url || window.location.href))}</div>
   `;
@@ -223,7 +232,7 @@ function showWebsiteResult(result, url) {
     : `<div class="detectify-site-empty">No structured results returned from webhook.</div>`;
 
   el.querySelector("#detectify-body").innerHTML = `
-    <div class="detectify-site-header">Source Analysis Complete</div>
+    <div class="detectify-site-header">Zitouna Source Analysis</div>
     <div class="detectify-site-url">${escapeHtml(shortUrl(url || window.location.href))}</div>
     <div class="detectify-site-list">${firstCard}</div>
   `;
