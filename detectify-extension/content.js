@@ -161,6 +161,90 @@ function toLines(text) {
   return escapeHtml(text).replace(/\n/g, "<br>");
 }
 
+function splitInsightAnswer(rawAnswer) {
+  const text = String(rawAnswer || "").trim();
+  const matched = text.match(/^([^()]+?)(?:\s*\((.*)\))?$/);
+
+  if (!matched) {
+    return { main: text, details: "" };
+  }
+
+  return {
+    main: String(matched[1] || "").trim(),
+    details: String(matched[2] || "").trim(),
+  };
+}
+
+function toneForInsight(question, answerMain) {
+  const q = String(question || "").toLowerCase();
+  const a = String(answerMain || "").toLowerCase();
+
+  if (q.includes("phishing")) {
+    if (/(^|\b)(non|no)\b/.test(a)) return "safe";
+    if (/(^|\b)(oui|yes)\b/.test(a)) return "risk";
+  }
+
+  if (q.includes("legitime") || q.includes("fiable") || q.includes("reliable") || q.includes("trust")) {
+    if (/(^|\b)(oui|yes)\b/.test(a)) return "safe";
+    if (/(^|\b)(non|no)\b/.test(a)) return "risk";
+  }
+
+  if (q.includes("risque") || q.includes("risk")) {
+    if (a.includes("low")) return "safe";
+    if (a.includes("medium") || a.includes("moyen")) return "warn";
+    if (a.includes("high") || a.includes("elev")) return "risk";
+  }
+
+  if (a.includes("low")) return "safe";
+  if (a.includes("high")) return "risk";
+  return "neutral";
+}
+
+function parseWebsiteInsights(text) {
+  const raw = String(text || "").trim();
+  if (!raw) return [];
+
+  const lines = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  const insights = [];
+
+  lines.forEach((line, index) => {
+    const numbered = line.match(/^\d+[.)]\s*(.*)$/);
+    if (!numbered) return;
+
+    const content = String(numbered[1] || "").trim();
+    const pair = content.match(/^(.*?)\s*(?:→|->|:)\s*(.+)$/);
+
+    if (!pair) {
+      insights.push({
+        id: `insight-${index}`,
+        question: `Check ${insights.length + 1}`,
+        answer: content || "No answer returned.",
+        details: "",
+        tone: "neutral",
+      });
+      return;
+    }
+
+    const question = String(pair[1] || "").replace(/\?$/, "").trim() || `Check ${insights.length + 1}`;
+    const answerRaw = String(pair[2] || "").trim();
+    const { main, details } = splitInsightAnswer(answerRaw);
+
+    insights.push({
+      id: `insight-${index}`,
+      question,
+      answer: main || answerRaw,
+      details,
+      tone: toneForInsight(question, main || answerRaw),
+    });
+  });
+
+  return insights;
+}
+
 function normalizeWebsiteOutputs(result) {
   const items = Array.isArray(result?.results) ? result.results : [];
   const outputs = [];
@@ -248,18 +332,30 @@ function showWebsiteResult(result, url) {
   const outputs = normalizeWebsiteOutputs(result);
 
   const firstOutput = outputs.length ? outputs[0] : null;
-  const firstCard = firstOutput
-    ? `
-      <div class="detectify-site-card">
-        <div class="detectify-site-card-title">Result</div>
-        <div class="detectify-site-card-body">${toLines(firstOutput)}</div>
-      </div>`
+  const insights = parseWebsiteInsights(firstOutput || "");
+
+  const insightsHtml = insights.length
+    ? `<div class="detectify-insight-grid">${insights
+        .map(
+          (item) => `
+            <article class="detectify-insight-card">
+              <p class="detectify-insight-question">${escapeHtml(item.question)}</p>
+              <p class="detectify-insight-answer ${escapeHtml(item.tone)}">${escapeHtml(item.answer)}</p>
+              ${item.details ? `<p class="detectify-insight-details">${escapeHtml(item.details)}</p>` : ""}
+            </article>`
+        )
+        .join("")}</div>`
+    : "";
+
+  const fallbackHtml = firstOutput
+    ? `<div class="detectify-site-fallback">${toLines(firstOutput)}</div>`
     : `<div class="detectify-site-empty">No structured results returned from webhook.</div>`;
 
   el.querySelector("#detectify-body").innerHTML = `
-    <div class="detectify-site-header">Zitouna Source Analysis</div>
-    <div class="detectify-site-url">${escapeHtml(shortUrl(url || window.location.href))}</div>
-    <div class="detectify-site-list">${firstCard}</div>
+    <div class="detectify-site-shell">
+      <div class="detectify-site-url">${escapeHtml(shortUrl(url || window.location.href))}</div>
+      ${insightsHtml || fallbackHtml}
+    </div>
   `;
   el.classList.add("visible");
 }

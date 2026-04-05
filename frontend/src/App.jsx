@@ -8,15 +8,18 @@ const DEFAULT_ENDPOINTS = {
   authenticity: import.meta.env.VITE_AUTH_API || "http://localhost:8000",
   context: import.meta.env.VITE_CONTEXT_API || "http://localhost:8001",
   source: import.meta.env.VITE_SOURCE_API || "http://localhost:8002",
+  sourceWebhook:
+    import.meta.env.VITE_SOURCE_WEBHOOK || "http://localhost:5678/webhook-test/analyze-source",
 };
 
 const APP_TABS = [
-  { id: "home", label: "Home", hint: "Overview" },
-  { id: "text", label: "Text Authenticity", hint: "Main landing" },
-  { id: "media", label: "Qartaj Lens", hint: "Media/file scan" },
-  { id: "context", label: "Medina Pulse", hint: "Context check" },
-  { id: "source", label: "Zitouna Script", hint: "Source style" },
-  { id: "demo", label: "Contact / Demo", hint: "Template page" },
+  { id: "home", label: "Platform Overview", hint: "Features and setup" },
+  { id: "text", label: "Authenticity Scanner", hint: "Paste text AI check" },
+  { id: "media", label: "Media Authenticity Scanner", hint: "Image video audio docs" },
+  { id: "context", label: "Image Context Verification", hint: "Caption date location" },
+  { id: "source-url", label: "Website URL Trust Check", hint: "Webhook risk analysis" },
+  { id: "source", label: "Writing Style Source Match", hint: "Compare two texts" },
+  { id: "demo", label: "Contact and Demo Request", hint: "Talk with our team" },
 ];
 
 const QUICK_ACCESS_TABS = [
@@ -34,6 +37,11 @@ const QUICK_ACCESS_TABS = [
     id: "source",
     title: "Zitouna Script",
     description: "Compare writing style to validate source credibility.",
+  },
+  {
+    id: "source-url",
+    title: "URL Verifier",
+    description: "Send a URL to the webhook flow for trust and source checks.",
   },
 ];
 
@@ -182,6 +190,161 @@ function getMediaPreviewKind(file) {
   return "other";
 }
 
+function normalizeHttpUrl(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return "";
+  if (/^https?:\/\//i.test(raw)) return raw;
+  return `https://${raw}`;
+}
+
+function isHttpUrlCandidate(value) {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function webhookOutputBlocks(payload) {
+  if (!payload || typeof payload !== "object") return [];
+  if (!Array.isArray(payload.results)) return [];
+
+  const firstEntry = payload.results[0];
+  const fallbackTitle = "Check 1";
+
+  if (typeof firstEntry === "string") {
+    return [
+      {
+        id: "result-0",
+        title: fallbackTitle,
+        text: firstEntry.trim() || "No output returned for this check.",
+      },
+    ];
+  }
+
+  if (firstEntry && typeof firstEntry === "object") {
+    const title = String(firstEntry.name || firstEntry.title || firstEntry.check || fallbackTitle);
+    const text =
+      typeof firstEntry.output === "string" && firstEntry.output.trim()
+        ? firstEntry.output
+        : JSON.stringify(firstEntry, null, 2);
+
+    return [
+      {
+        id: "result-0",
+        title,
+        text,
+      },
+    ];
+  }
+
+  return [
+    {
+      id: "result-0",
+      title: fallbackTitle,
+      text: String(firstEntry ?? "No output returned for this check."),
+    },
+  ];
+}
+
+function splitInsightAnswer(rawAnswer) {
+  const text = String(rawAnswer || "").trim();
+  const matched = text.match(/^([^()]+?)(?:\s*\((.*)\))?$/);
+
+  if (!matched) {
+    return { main: text, details: "" };
+  }
+
+  return {
+    main: String(matched[1] || "").trim(),
+    details: String(matched[2] || "").trim(),
+  };
+}
+
+function toneForInsight(question, answerMain) {
+  const q = String(question || "").toLowerCase();
+  const a = String(answerMain || "").toLowerCase();
+
+  if (q.includes("phishing")) {
+    if (/(^|\b)(non|no)\b/.test(a)) return "safe";
+    if (/(^|\b)(oui|yes)\b/.test(a)) return "risk";
+  }
+
+  if (q.includes("legitime") || q.includes("fiable") || q.includes("reliable") || q.includes("trust")) {
+    if (/(^|\b)(oui|yes)\b/.test(a)) return "safe";
+    if (/(^|\b)(non|no)\b/.test(a)) return "risk";
+  }
+
+  if (q.includes("risque") || q.includes("risk")) {
+    if (a.includes("low")) return "safe";
+    if (a.includes("medium") || a.includes("moyen")) return "warn";
+    if (a.includes("high") || a.includes("elev")) return "risk";
+  }
+
+  if (a.includes("low")) return "safe";
+  if (a.includes("high")) return "risk";
+
+  return "neutral";
+}
+
+function parseWebhookCheckText(text) {
+  const raw = String(text || "").trim();
+  if (!raw) {
+    return { intro: "", insights: [] };
+  }
+
+  const lines = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  const introLines = [];
+  const insights = [];
+
+  lines.forEach((line, index) => {
+    const numbered = line.match(/^\d+[.)]\s*(.*)$/);
+
+    if (!numbered) {
+      if (!insights.length) {
+        introLines.push(line);
+      }
+      return;
+    }
+
+    const content = String(numbered[1] || "").trim();
+    const pair = content.match(/^(.*?)\s*(?:→|->|:)\s*(.+)$/);
+
+    if (!pair) {
+      insights.push({
+        id: `insight-${index}`,
+        question: `Check ${insights.length + 1}`,
+        answer: content || "No answer returned.",
+        details: "",
+        tone: "neutral",
+      });
+      return;
+    }
+
+    const question = String(pair[1] || "").replace(/\?$/, "").trim() || `Check ${insights.length + 1}`;
+    const answerRaw = String(pair[2] || "").trim();
+    const { main, details } = splitInsightAnswer(answerRaw);
+
+    insights.push({
+      id: `insight-${index}`,
+      question,
+      answer: main || answerRaw,
+      details,
+      tone: toneForInsight(question, main || answerRaw),
+    });
+  });
+
+  return {
+    intro: introLines.join(" "),
+    insights,
+  };
+}
+
 function App() {
   const endpoints = DEFAULT_ENDPOINTS;
 
@@ -218,13 +381,23 @@ function App() {
   const [sourceLoading, setSourceLoading] = useState(false);
   const [sourceError, setSourceError] = useState("");
 
+  const [sourceUrlInput, setSourceUrlInput] = useState("");
+  const [sourceUrlResult, setSourceUrlResult] = useState(null);
+  const [sourceUrlLoading, setSourceUrlLoading] = useState(false);
+  const [sourceUrlError, setSourceUrlError] = useState("");
+
   const mediaPreviewKind = getMediaPreviewKind(mediaFile);
+  const sourceUrlOutputs = webhookOutputBlocks(sourceUrlResult);
+  const sourceUrlOutput = sourceUrlOutputs.length ? sourceUrlOutputs[0] : null;
+  const parsedSourceUrlOutput = parseWebhookCheckText(sourceUrlOutput?.text || "");
   const activeProcessLabel = quickLoading
     ? "Analyzing text authenticity..."
     : mediaLoading
     ? "Running Qartaj Lens file scan..."
     : contextLoading
     ? "Running Medina Pulse context checks..."
+    : sourceUrlLoading
+    ? "Verifying URL source via webhook..."
     : sourceLoading
     ? "Running Zitouna Script comparison..."
     : "";
@@ -424,6 +597,52 @@ function App() {
     }
   }
 
+  async function analyzeSourceUrl(event) {
+    event.preventDefault();
+
+    setSourceUrlError("");
+    setSourceUrlResult(null);
+
+    const normalizedUrl = normalizeHttpUrl(sourceUrlInput);
+    if (!normalizedUrl || !isHttpUrlCandidate(normalizedUrl)) {
+      setSourceUrlError("Enter a valid URL (http or https) before verification.");
+      return;
+    }
+
+    setSourceUrlLoading(true);
+
+    try {
+      const response = await fetch(endpoints.sourceWebhook, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: normalizedUrl }),
+      });
+
+      const contentType = String(response.headers.get("content-type") || "").toLowerCase();
+      const payload = contentType.includes("application/json")
+        ? await response.json().catch(() => ({}))
+        : await response.text().catch(() => "");
+
+      if (!response.ok) {
+        if (typeof payload === "string" && payload.trim()) {
+          throw new Error(payload.trim());
+        }
+
+        throw new Error(apiErrorMessage(payload, "URL source verification is currently unavailable."));
+      }
+
+      if (typeof payload === "string") {
+        setSourceUrlResult({ raw_output: payload.trim() || "No response body was returned." });
+      } else {
+        setSourceUrlResult(payload);
+      }
+    } catch (error) {
+      setSourceUrlError(error?.message || "URL source verification is currently unavailable.");
+    } finally {
+      setSourceUrlLoading(false);
+    }
+  }
+
   async function analyzeSource() {
     setSourceError("");
     setSourceResult(null);
@@ -604,7 +823,7 @@ function App() {
       {activeTab === "text" ? (
         <>
           <section className="panel text-landing">
-            <h2>Text Authenticity Scanner</h2>
+            <h2>Authenticity Scanner</h2>
             <p>
               Main landing mode: paste a text and instantly check whether it is likely human-written
               or AI-generated.
@@ -855,6 +1074,77 @@ function App() {
 
           {contextResult ? (
             <ContextResultCard result={contextResult} />
+          ) : null}
+        </section>
+      ) : null}
+
+      {activeTab === "source-url" ? (
+        <section className="panel tab-section">
+          <h2>URL Source Verifier</h2>
+          <p>
+            Submit a URL to the webhook analyzer and review returned trust and source findings.
+          </p>
+
+          <form className="url-verify-form" onSubmit={analyzeSourceUrl}>
+            <label className="url-input-label">
+              URL to verify
+              <input
+                type="text"
+                inputMode="url"
+                value={sourceUrlInput}
+                onChange={(event) => setSourceUrlInput(event.target.value)}
+                placeholder="https://example.com/news-story"
+                required
+              />
+            </label>
+
+            <div className="text-actions">
+              <button type="submit" className="primary-btn" disabled={sourceUrlLoading}>
+                {sourceUrlLoading ? "Verifying URL..." : "Verify URL Source"}
+              </button>
+              <button
+                type="button"
+                className="ghost-btn"
+                disabled={sourceUrlLoading}
+                onClick={() => {
+                  setSourceUrlInput("");
+                  setSourceUrlError("");
+                  setSourceUrlResult(null);
+                }}
+              >
+                Clear
+              </button>
+            </div>
+          </form>
+
+          {sourceUrlError ? <p className="inline-error">{sourceUrlError}</p> : null}
+
+          {sourceUrlResult ? (
+            <article className="url-verify-result-card">
+              {sourceUrlOutput ? (
+                <article className="url-verify-item">
+                  {parsedSourceUrlOutput.insights.length ? (
+                    <div className="url-verify-insight-grid">
+                      {parsedSourceUrlOutput.insights.map((item) => (
+                        <article key={item.id} className="url-verify-insight-card">
+                          <p className="url-verify-insight-question">{item.question}</p>
+                          <p className={`url-verify-insight-answer ${item.tone}`}>{item.answer}</p>
+                          {item.details ? (
+                            <p className="url-verify-insight-details">{item.details}</p>
+                          ) : null}
+                        </article>
+                      ))}
+                    </div>
+                  ) : (
+                    <pre className="url-verify-item-output">{sourceUrlOutput.text}</pre>
+                  )}
+                </article>
+              ) : (
+                <pre className="url-verify-item-output">
+                  {JSON.stringify(sourceUrlResult, null, 2)}
+                </pre>
+              )}
+            </article>
           ) : null}
         </section>
       ) : null}

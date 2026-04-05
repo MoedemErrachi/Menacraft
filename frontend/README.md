@@ -40,6 +40,7 @@ Defined in `.env`:
 - `VITE_AUTH_API`: URL of authenticity backend (default `http://localhost:8000`)
 - `VITE_CONTEXT_API`: URL of context backend (default `http://localhost:8001`)
 - `VITE_SOURCE_API`: URL of source-credibility backend (default `http://localhost:8002`)
+- `VITE_SOURCE_WEBHOOK`: URL verifier webhook endpoint (default `http://localhost:5678/webhook-test/analyze-source`)
 
 ## Build
 
