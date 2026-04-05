@@ -1,0 +1,14 @@
+streamlit
+numpy
+pillow
+torch
+torchvision
+transformers
+huggingface_hub
+safetensors
+tensorflow
+opencv-python
+soundfile
+librosa
+pdfplumber
+pymupdf

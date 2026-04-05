@@ -1,0 +1,20 @@
+[
+  {
+    "id": "construction-worker-local-001",
+    "title": "Construction worker portrait at an industrial site",
+    "event": "Construction work",
+    "location": "Industrial construction site",
+    "date": "2021",
+    "image_path": "../../test.jpg",
+    "source": "Local reference sample"
+  },
+  {
+    "id": "historic-ruins-local-002",
+    "title": "Historic urban destruction photograph",
+    "event": "Wartime destruction",
+    "location": "Europe",
+    "date": "1940",
+    "image_path": "../../test2.jpg",
+    "source": "Local reference sample"
+  }
+]
